@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Compaction warm cache",
+    "description": "Makes DSH compaction summary calls inherit the session's routed reasoning effort and temperature (and optionally align the output cap), so provider prefix caches keep hitting and gateways see the same request envelope as the conversation route."
+  }
+}

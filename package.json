@@ -1,0 +1,64 @@
+{
+  "name": "dsh-compaction-warm-cache",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness plugin: makes compaction summary calls inherit the session's routed reasoning effort and temperature (and optionally align the output cap) so provider prefix caches keep hitting.",
+  "type": "module",
+  "main": "index.js",
+  "icon": "./assets/icon-180.png",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HanEightTurtle/dsh-compaction-warm-cache.git"
+  },
+  "homepage": "https://github.com/HanEightTurtle/dsh-compaction-warm-cache#readme",
+  "bugs": "https://github.com/HanEightTurtle/dsh-compaction-warm-cache/issues",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "assets/icon-180.png",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node scripts/check-manifest.mjs",
+    "test": "node --test test/*.test.mjs",
+    "preversion": "npm run check && npm test",
+    "prepublishOnly": "npm run check && npm test"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.3.0-rc.3 <0.4.0-0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "dsh": ">=0.3.0-rc.3 <0.4.0-0"
+  },
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "compaction",
+    "prefix-cache",
+    "prompt-cache",
+    "reasoning-effort"
+  ]
+}
