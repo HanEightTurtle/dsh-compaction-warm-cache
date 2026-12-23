@@ -1,60 +1,59 @@
 /**
- * compaction-warm-cache: keep DSH compaction summary requests on the same
- * provider request envelope as the routed conversation request.
+ * compaction-warm-cache: keep DSH compaction summary calls on the same key
+ * request parameters as the routed conversation whose prefix they replay.
  *
- * `dsh-compaction-basic` replays the conversation prefix for a summarization
- * call so the provider's warm prefix cache can be reused, but in DSH 0.3 its
- * envelope drops the routed `reasoningEffort`/`temperature` and forces its own
- * `maxTokens`. A provider whose prefix cache is bucketed by reasoning effort
- * then misses the whole replayed context; a gateway such as CLIProxyAPI's
- * Codex executor may even rewrite the request when effort is absent (for
- * example injecting the hosted image_generation tool), changing the tools
- * block and invalidating the cache from that point on.
- *
- * This Host-only plugin mounts one `llm/stream` waterfall listener for requests
- * its own caller tagged `purpose: 'compaction'`. It copies only unset scalar
- * controls from the session's latest routed request header (skipping values the
- * header marks as adapter defaults) and can optionally align the output cap
- * with the routed value. Every other request, every message/tool, and every
- * error path falls through to `next()` unchanged.
+ * DSH 0.3's `dsh-compaction-basic` replays the conversation prefix for a
+ * `purpose: 'compaction'` summary call but omits the routed request's
+ * `reasoningEffort` and `temperature`. Providers keying prefix caches by those
+ * controls, or gateways that rewrite a request when effort is absent, then miss
+ * the warm prefix. This Host-only plugin mounts one `llm/stream` waterfall
+ * listener and fills only those unset scalar controls from the latest routed
+ * request header matching the summary route. Everything else falls through to
+ * `next()` unchanged.
  */
-import {
-  alignCompactionOptions,
-  isCompactionRequest,
-  readRoutedHeader,
-  resolveConfig,
-} from './lib/align.js'
-
 export const name = 'compaction-warm-cache'
 export const inject = ['sessions']
 
-/** Log through the host logger when present; logging must never break a call. */
-function logLine(ctx, level, message) {
-  try {
-    const logger = ctx?.logger
-    if (logger !== undefined && typeof logger[level] === 'function') logger[level](message)
-  } catch {
-    // A logger that throws is the logger's problem, not the turn's.
+function routedHeader(session, options) {
+  if (typeof options.provider !== 'string' || options.provider.length === 0
+    || typeof options.model !== 'string' || options.model.length === 0) return undefined
+  const latest = session.requestHeader()
+  if (latest?.config?.provider === options.provider && latest.config.model === options.model) {
+    return latest
   }
+  // A failed model switch can leave a newer header while compaction still
+  // summarizes on the route that answered. Find that route's latest header.
+  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
+    const event = session.eventAt(seq)
+    if (event?.type !== 'request/header') continue
+    const header = event.data.header
+    if (header?.config?.provider === options.provider && header.config.model === options.model) {
+      return header
+    }
+  }
+  return undefined
 }
 
-export function apply(ctx, config = {}) {
-  const resolved = resolveConfig(config)
-  if (!resolved.enabled) return
+export function apply(ctx) {
   ctx.on('llm/stream', (options, next) => {
     try {
-      // Compaction-basic builds an unfrozen literal; a frozen object cannot be
-      // rewritten in place and must be left to the downstream adapter.
-      if (isCompactionRequest(options) && !Object.isFrozen(options)) {
-        const header = readRoutedHeader(ctx, options.sessionId)
+      if (options?.purpose === 'compaction') {
+        const header = routedHeader(ctx.sessions.get(options.sessionId), options)
         if (header !== undefined) {
-          const applied = alignCompactionOptions(options, header, resolved)
-          if (applied.length > 0 && resolved.log) {
-            logLine(
-              ctx,
-              'info',
-              `[compaction-warm-cache] aligned compaction request (${applied.join(' ')}) session=${String(options.sessionId)}`,
-            )
+          const routed = header.config
+          const defaults = header.adapterDefaults
+          if (
+            options.reasoningEffort === undefined
+            && routed.reasoningEffort !== undefined
+            && defaults?.reasoningEffort !== true
+          ) {
+            options.reasoningEffort = routed.reasoningEffort
+          }
+          if (
+            options.temperature === undefined
+            && routed.temperature !== undefined
+          ) {
+            options.temperature = routed.temperature
           }
         }
       }

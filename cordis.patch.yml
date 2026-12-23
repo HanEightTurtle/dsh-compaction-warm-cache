@@ -1,13 +1,5 @@
-# dsh-compaction-warm-cache bundle patch: mounts the Host `llm/stream`
-# alignment listener. The plugin writes no files and has no UI or storage.
-# Every config key is optional; the defaults are shown.
+# dsh-compaction-warm-cache bundle patch: mounts the config-free Host
+# `llm/stream` alignment listener. No files, UI, storage or configuration.
 - insert:
     - id: compaction-warm-cache
       name: dsh-compaction-warm-cache
-      config:
-        enabled: true
-        log: true
-        mirror:
-          - reasoningEffort
-          - temperature
-        alignMaxTokens: false

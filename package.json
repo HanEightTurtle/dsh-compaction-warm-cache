@@ -1,7 +1,7 @@
 {
   "name": "dsh-compaction-warm-cache",
-  "version": "0.1.0",
-  "description": "DeepSeek Harness plugin: makes compaction summary calls inherit the session's routed reasoning effort and temperature (and optionally align the output cap) so provider prefix caches keep hitting.",
+  "version": "0.1.1",
+  "description": "DeepSeek Harness plugin: makes compaction summary calls inherit the session's routed reasoning effort and temperature to reduce prefix-cache misses.",
   "type": "module",
   "main": "index.js",
   "icon": "./assets/icon-180.png",
@@ -19,10 +19,8 @@
   },
   "files": [
     "index.js",
-    "lib",
     "cordis.patch.yml",
     "locale/*.json",
-    "docs",
     "icon.svg",
     "assets/icon-180.png",
     "README.md",
@@ -31,8 +29,7 @@
   "scripts": {
     "check": "node scripts/check-manifest.mjs",
     "test": "node --test test/*.test.mjs",
-    "preversion": "npm run check && npm test",
-    "prepublishOnly": "npm run check && npm test"
+    "preversion": "npm run check && npm test"
   },
   "dsh": {
     "bundle": {

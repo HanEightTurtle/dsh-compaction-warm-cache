@@ -2,6 +2,6 @@ url: https://github.com/HanEightTurtle/dsh-compaction-warm-cache
 name: HanEightTurtle/dsh-compaction-warm-cache
 category: context
 description:
-  en: 'DeepSeek Harness plugin: makes compaction summary calls inherit the session''s routed reasoning effort and temperature (and optionally align the output cap) so provider prefix caches keep hitting instead of re-billing the whole context.'
-  zh: 'DeepSeek Harness 插件：让上下文压缩的摘要调用沿用当前会话路由请求的思考强度与温度（并可选对齐输出上限），使提供方前缀缓存继续命中，避免整段上下文按未缓存价重算。'
+  en: 'DeepSeek Harness plugin: makes compaction summary calls inherit the session''s routed reasoning effort and temperature to reduce prefix-cache misses without changing the summary budget, messages, or tools.'
+  zh: 'DeepSeek Harness 插件：让上下文压缩的摘要调用沿用会话路由请求的思考强度与温度，减少因请求参数不一致导致的前缀缓存失效；不改变摘要预算、消息或工具。'
 icon: https://raw.githubusercontent.com/HanEightTurtle/dsh-compaction-warm-cache/main/assets/icon-180.png
