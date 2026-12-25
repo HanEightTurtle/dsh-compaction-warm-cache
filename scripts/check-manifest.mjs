@@ -25,9 +25,27 @@ if (dsh.client !== undefined || existsSync(at('client.js'))) {
 
 if (Object.keys(pkg.dependencies || {}).length > 0) fail('package.json dependencies must stay empty')
 
+for (const locale of ['locale/en.json', 'locale/zh.json']) {
+  const data = JSON.parse(read(locale))
+  if (typeof data?.meta?.title !== 'string' || typeof data?.meta?.description !== 'string') {
+    fail(locale + ' must define meta.title and meta.description')
+  }
+}
+
+for (const icon of ['icon.svg', 'assets/icon-180.png']) {
+  if (!existsSync(at(icon))) fail('missing ' + icon)
+}
+
+if (!/^\s*name:\s*dsh-compaction-warm-cache\s*$/m.test(read(dsh.bundle.patch))) {
+  fail('bundle patch must mount dsh-compaction-warm-cache')
+}
+
 const packed = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd: root, encoding: 'utf8' }))[0]
   .files.map((file) => file.path)
-for (const file of ['index.js', 'cordis.patch.yml', 'README.md', 'LICENSE']) {
+for (const file of [
+  'index.js', 'cordis.patch.yml', 'README.md', 'LICENSE',
+  'locale/en.json', 'locale/zh.json', 'icon.svg', 'assets/icon-180.png',
+]) {
   if (!packed.includes(file)) fail('npm package is missing ' + file)
 }
 

@@ -14,51 +14,61 @@
 export const name = 'compaction-warm-cache'
 export const inject = ['sessions']
 
-function routedHeader(session, options) {
-  if (typeof options.provider !== 'string' || options.provider.length === 0
-    || typeof options.model !== 'string' || options.model.length === 0) return undefined
-  const latest = session.requestHeader()
-  if (latest?.config?.provider === options.provider && latest.config.model === options.model) {
-    return latest
-  }
-  // A failed model switch can leave a newer header while compaction still
-  // summarizes on the route that answered. Find that route's latest header.
-  for (let seq = session.seq - 1; seq >= 0; seq -= 1) {
-    const event = session.eventAt(seq)
-    if (event?.type !== 'request/header') continue
-    const header = event.data.header
-    if (header?.config?.provider === options.provider && header.config.model === options.model) {
-      return header
+function sameRoute(header, options) {
+  return header?.config?.provider === options.provider
+    && header.config.model === options.model
+}
+
+function applyHeader(ctx, options, { config, adapterDefaults }) {
+  try {
+    if (options.reasoningEffort === undefined && config.reasoningEffort !== undefined
+      && adapterDefaults?.reasoningEffort !== true) {
+      options.reasoningEffort = config.reasoningEffort
     }
+    if (options.temperature === undefined && config.temperature !== undefined) {
+      options.temperature = config.temperature
+    }
+  } catch (error) {
+    warnSkipped(ctx, 'header-write', error)
   }
-  return undefined
+}
+
+function warnSkipped(ctx, stage, error) {
+  try {
+    const type = error instanceof TypeError ? 'TypeError' : error instanceof Error ? 'Error' : 'non-Error'
+    ctx.logger?.warn?.(`[compaction-warm-cache] alignment skipped: ${stage} (${type})`)
+  } catch {
+    // Logging must never break a model call.
+  }
+}
+
+async function* scanHistory(ctx, session, options, next) {
+  try {
+    const events = await session.readEvents()
+    const match = events.findLast(event => event?.type === 'request/header' && sameRoute(event.data?.header, options))
+    if (match) applyHeader(ctx, options, match.data.header)
+  } catch (error) {
+    warnSkipped(ctx, 'history-read', error)
+  }
+  yield* next()
 }
 
 export function apply(ctx) {
   ctx.on('llm/stream', (options, next) => {
+    if (options?.purpose !== 'compaction') return next()
+    if (options.reasoningEffort !== undefined && options.temperature !== undefined) return next()
+    if (typeof options.provider !== 'string' || options.provider.length === 0
+      || typeof options.model !== 'string' || options.model.length === 0) return next()
     try {
-      if (options?.purpose === 'compaction') {
-        const header = routedHeader(ctx.sessions.get(options.sessionId), options)
-        if (header !== undefined) {
-          const routed = header.config
-          const defaults = header.adapterDefaults
-          if (
-            options.reasoningEffort === undefined
-            && routed.reasoningEffort !== undefined
-            && defaults?.reasoningEffort !== true
-          ) {
-            options.reasoningEffort = routed.reasoningEffort
-          }
-          if (
-            options.temperature === undefined
-            && routed.temperature !== undefined
-          ) {
-            options.temperature = routed.temperature
-          }
-        }
+      const session = ctx.sessions.get(options.sessionId)
+      if (session !== undefined) {
+        const latest = session.requestHeader()
+        // A failed model switch can leave a newer header than the route that answered.
+        if (!sameRoute(latest, options)) return scanHistory(ctx, session, options, next)
+        applyHeader(ctx, options, latest)
       }
-    } catch {
-      // Fail open: a broken lookup or alignment must never block a model call.
+    } catch (error) {
+      warnSkipped(ctx, 'session-read', error)
     }
     return next()
   }, { global: true })

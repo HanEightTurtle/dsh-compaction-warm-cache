@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 import { apply, inject, name } from '../index.js'
 
 const SESSION_ID = '7234dee2-8a6b-4e58-9af1-561c7b9ec796'
-const NEXT_RESULT = Symbol('downstream-stream')
+const STREAM_CHUNK = { type: 'text', text: 'chunk' }
+const NEXT_RESULT = {
+  async *[Symbol.asyncIterator]() {
+    yield STREAM_CHUNK
+  },
+}
 
 function routedHeader(config = {}, adapterDefaults) {
   return {
@@ -30,9 +35,10 @@ function compactionOptions(overrides = {}) {
   }
 }
 
-function mount(sessions) {
+function mount(sessions, extra = {}) {
   const registrations = []
   const ctx = {
+    ...extra,
     sessions,
     on(event, handler, options) {
       registrations.push({ event, handler, options })
@@ -52,7 +58,7 @@ function mount(sessions) {
       observeNext?.(request)
       return NEXT_RESULT
     })
-    return { result, nextCalls }
+    return { result, get nextCalls() { return nextCalls } }
   }
 }
 
@@ -78,7 +84,7 @@ test('same-route compaction inherits unset effort and temperature before next()'
   const request = compactionOptions()
   const { messages, tools, toolHistory } = request
   const observed = []
-  const { result, nextCalls } = fire(request, (seen) => observed.push(seen))
+  const { result, nextCalls } = fire(request, (seen) => observed.push({ ...seen }))
 
   assert.equal(result, NEXT_RESULT)
   assert.equal(nextCalls, 1)
@@ -97,23 +103,23 @@ test('same-route compaction inherits unset effort and temperature before next()'
   assert.equal(seen.toolHistory, toolHistory)
 })
 
-test('non-compaction requests do not read sessions and stay untouched', () => {
+test('custom effort passes through unchanged without overwriting a preset temperature', () => {
+  const route = { provider: 'local', model: 'custom' }
+  const header = routedHeader({ ...route, reasoningEffort: 'custom-effort', temperature: 0.7 })
+  const request = compactionOptions({ ...route, temperature: 0 })
+  mount({ get: () => sessionWithHeader(header) })(request)
+  assert.equal(request.reasoningEffort, 'custom-effort')
+  assert.equal(request.temperature, 0)
+})
+
+test('non-compaction and fully configured requests skip session lookups', () => {
   let getCalls = 0
-  const fire = mount({
-    get() {
-      getCalls += 1
-      return sessionWithHeader(routedHeader({ reasoningEffort: 'xhigh', temperature: 0.5 }))
-    },
-  })
-  for (const purpose of [undefined, 'session-title']) {
-    const request = {
-      provider: 'cpa',
-      model: 'gpt-6.3-astra',
-      messages: [],
-      maxTokens: 32768,
-      sessionId: SESSION_ID,
-      ...(purpose === undefined ? {} : { purpose }),
-    }
+  const fire = mount({ get() { getCalls += 1 } })
+  for (const request of [
+    compactionOptions({ purpose: undefined }),
+    compactionOptions({ purpose: 'session-title' }),
+    compactionOptions({ reasoningEffort: 'off', temperature: 0 }),
+  ]) {
     const before = { ...request }
     const { result, nextCalls } = fire(request)
     assert.equal(result, NEXT_RESULT)
@@ -123,47 +129,85 @@ test('non-compaction requests do not read sessions and stay untouched', () => {
   assert.equal(getCalls, 0)
 })
 
-test('route mismatch skips inheritance', () => {
+test('route mismatch skips inheritance', async () => {
   const header = routedHeader({ reasoningEffort: 'xhigh', temperature: 0.4 })
-  const fire = mount({ get: () => sessionWithHeader(header) })
+  const session = {
+    requestHeader: () => header,
+    readEvents: () => Promise.resolve([{ type: 'request/header', data: { header } }]),
+  }
+  const fire = mount({ get: () => session })
   for (const overrides of [{ provider: 'other' }, { model: 'other-model' }]) {
     const request = compactionOptions(overrides)
     const before = { ...request }
-    const { result, nextCalls } = fire(request)
-    assert.equal(result, NEXT_RESULT)
-    assert.equal(nextCalls, 1)
+    const fired = fire(request)
+    assert.deepEqual(await Array.fromAsync(fired.result), [STREAM_CHUNK])
+    assert.equal(fired.nextCalls, 1)
     assert.deepEqual(request, before)
   }
 })
 
-test('falls back to the latest historical header for the summary route', () => {
+test('falls back to the latest historical header for the summary route', async () => {
   const answered = routedHeader({ reasoningEffort: 'xhigh', temperature: 0.3 })
   const failedSwitch = {
     config: { provider: 'other', model: 'other-model', reasoningEffort: 'low', temperature: 0.9 },
   }
-  const latest = failedSwitch
   const events = [
+    { type: 'request/header', data: { header: routedHeader({ reasoningEffort: 'low' }) } },
     { type: 'request/header', data: { header: answered } },
+    { type: 'user/message', data: {} },
     { type: 'request/header', data: { header: failedSwitch } },
   ]
   const session = {
-    requestHeader: () => latest,
-    seq: events.length,
-    eventAt: (seq) => events[seq],
+    requestHeader: () => failedSwitch,
+    readEvents: () => Promise.resolve(events),
   }
   const request = compactionOptions()
-  const { result, nextCalls } = mount({ get: () => session })(request)
-  assert.equal(result, NEXT_RESULT)
-  assert.equal(nextCalls, 1)
+  const fired = mount({ get: () => session })(request)
+  assert.deepEqual(await Array.fromAsync(fired.result), [STREAM_CHUNK])
+  assert.equal(fired.nextCalls, 1)
   assert.equal(request.reasoningEffort, 'xhigh')
   assert.equal(request.temperature, 0.3)
 })
 
+test('falls back to history when no latest header exists', async () => {
+  const answered = routedHeader({ reasoningEffort: 'high', temperature: 0 })
+  const session = {
+    requestHeader: () => undefined,
+    readEvents: () => Promise.resolve([{ type: 'request/header', data: { header: answered } }]),
+  }
+  const request = compactionOptions()
+  const fired = mount({ get: () => session })(request)
+  assert.deepEqual(await Array.fromAsync(fired.result), [STREAM_CHUNK])
+  assert.equal(fired.nextCalls, 1)
+  assert.equal(request.reasoningEffort, 'high')
+  assert.equal(request.temperature, 0)
+})
+
+test('history without a matching route leaves the request untouched', async () => {
+  const other = {
+    config: { provider: 'other', model: 'other-model', reasoningEffort: 'low', temperature: 0.9 },
+  }
+  const events = [
+    { type: 'user/message', data: {} },
+    { type: 'request/header', data: { header: other } },
+  ]
+  const session = {
+    requestHeader: () => undefined,
+    readEvents: () => Promise.resolve(events),
+  }
+  const request = compactionOptions()
+  const before = { ...request }
+  const fired = mount({ get: () => session })(request)
+  assert.deepEqual(await Array.fromAsync(fired.result), [STREAM_CHUNK])
+  assert.equal(fired.nextCalls, 1)
+  assert.deepEqual(request, before)
+})
+
 test('keeps pre-set fields and adapter-materialized reasoning default', () => {
-  const preset = compactionOptions({ reasoningEffort: 'low', temperature: 0.2 })
+  const preset = compactionOptions({ reasoningEffort: 'low' })
   mount({ get: () => sessionWithHeader(routedHeader({ reasoningEffort: 'xhigh', temperature: 0.7 })) })(preset)
   assert.equal(preset.reasoningEffort, 'low')
-  assert.equal(preset.temperature, 0.2)
+  assert.equal(preset.temperature, 0.7)
 
   const effortDefaulted = compactionOptions()
   mount({
@@ -176,23 +220,64 @@ test('keeps pre-set fields and adapter-materialized reasoning default', () => {
   assert.equal(effortDefaulted.temperature, 0.4)
 })
 
-test('frozen, missing and failing sessions fail open with next() once', () => {
+test('frozen, missing and failing sessions fail open with next() once', async () => {
   const header = routedHeader({ reasoningEffort: 'xhigh', temperature: 0.5 })
   const cases = [
     { sessions: { get: () => sessionWithHeader(header) }, options: Object.freeze(compactionOptions()) },
     { sessions: { get: () => undefined }, options: compactionOptions() },
     { sessions: { get: () => ({ requestHeader: () => undefined }) }, options: compactionOptions() },
     { sessions: { get: () => ({ requestHeader: () => null }) }, options: compactionOptions() },
+    { sessions: { get: () => ({ requestHeader: () => undefined, readEvents: () => Promise.reject(new Error('read failed')) }) }, options: compactionOptions() },
     { sessions: { get: () => ({ requestHeader: () => { throw new Error('closed') } }) }, options: compactionOptions() },
     { sessions: { get: () => { throw new Error('store unavailable') } }, options: compactionOptions() },
     { sessions: undefined, options: compactionOptions() },
   ]
   for (const { sessions, options } of cases) {
-    const { result, nextCalls } = mount(sessions)(options)
-    assert.equal(result, NEXT_RESULT)
-    assert.equal(nextCalls, 1)
+    const fired = mount(sessions)(options)
+    assert.deepEqual(await Array.fromAsync(fired.result), [STREAM_CHUNK])
+    assert.equal(fired.nextCalls, 1)
     assert.equal(options.reasoningEffort, undefined)
     assert.equal(options.temperature, undefined)
     assert.equal(options.maxTokens, 65536)
   }
+})
+
+test('synchronous downstream failures propagate once without an alignment warning', () => {
+  const failure = new Error('downstream failed')
+  for (const session of [undefined, sessionWithHeader(routedHeader({ temperature: 0 }))]) {
+    const warnings = []
+    const fire = mount({ get: () => session }, { logger: { warn: (message) => warnings.push(message) } })
+    let calls = 0
+    assert.throws(() => fire(compactionOptions(), () => {
+      calls += 1
+      throw failure
+    }), (error) => error === failure)
+    assert.equal(calls, 1)
+    assert.deepEqual(warnings, [])
+  }
+})
+
+test('alignment failures warn once with only the stage and a safe error type', async () => {
+  const warnings = []
+  const logger = { warn: (message) => warnings.push(message) }
+  const failure = new Error('private message')
+  failure.name = 'private name'
+  const cases = [
+    { requestHeader() { throw failure } },
+    { requestHeader: () => undefined, readEvents: () => Promise.reject('private detail') },
+    sessionWithHeader(routedHeader({ reasoningEffort: 'high' })),
+  ]
+  for (const session of cases) {
+    const request = Object.freeze(compactionOptions())
+    const fired = mount({ get: () => session }, { logger })(request)
+    assert.deepEqual(await Array.fromAsync(fired.result), [STREAM_CHUNK])
+    assert.equal(fired.nextCalls, 1)
+    assert.equal(request.reasoningEffort, undefined)
+  }
+
+  assert.deepEqual(warnings, [
+    '[compaction-warm-cache] alignment skipped: session-read (Error)',
+    '[compaction-warm-cache] alignment skipped: history-read (non-Error)',
+    '[compaction-warm-cache] alignment skipped: header-write (TypeError)',
+  ])
 })

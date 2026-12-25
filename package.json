@@ -1,6 +1,6 @@
 {
   "name": "dsh-compaction-warm-cache",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "DeepSeek Harness plugin: makes compaction summary calls inherit the session's routed reasoning effort and temperature to reduce prefix-cache misses.",
   "type": "module",
   "main": "index.js",
